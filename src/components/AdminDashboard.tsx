@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -19,6 +19,7 @@ import {
   Zap,
 } from "lucide-react";
 import { BASE_SLOTS } from "@/lib/config";
+import { useSlotSync } from "@/hooks/use-slot-sync";
 import {
   formatINR,
   formatReadableDate,
@@ -30,9 +31,33 @@ import {
 import type { BlockedSlotRecord, BookingRecord } from "@/lib/types";
 import { BrandLogo } from "./BrandLogo";
 
+type AdminSnapshot = {
+  mode?: "demo" | "live";
+  integrations?: {
+    database: "supabase" | "local";
+    razorpay: "live" | "test" | "demo";
+  };
+  todayIST?: string;
+  bookings?: BookingRecord[];
+  blockedSlots?: BlockedSlotRecord[];
+};
+
+function sortBlocks(blocks: BlockedSlotRecord[]): BlockedSlotRecord[] {
+  return [...blocks].sort((a, b) =>
+    `${a.blockDate} ${a.slotTime ?? "00:00"}`.localeCompare(
+      `${b.blockDate} ${b.slotTime ?? "00:00"}`
+    )
+  );
+}
+
+function makeTempId(): string {
+  return `temp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export function AdminDashboard({ hasLogo = false }: { hasLogo?: boolean }) {
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
+  const [authenticating, setAuthenticating] = useState(false);
   const [pin, setPin] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [adminConfigured, setAdminConfigured] = useState(true);
@@ -56,31 +81,59 @@ export function AdminDashboard({ hasLogo = false }: { hasLogo?: boolean }) {
   const [blockSubmitting, setBlockSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
-  const [quickBusy, setQuickBusy] = useState<string | null>(null);
   const [quickMsg, setQuickMsg] = useState<string | null>(null);
+  const [pendingKeys, setPendingKeys] = useState<Record<string, boolean>>({});
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch("/api/admin/bookings", { cache: "no-store" });
-      if (res.status === 401) {
-        setAuthenticated(false);
-        return;
-      }
-      if (!res.ok) return;
-      const data = await res.json();
-      setMode(data.mode ?? "demo");
-      if (data.integrations) setIntegrations(data.integrations);
-      setTodayIST(data.todayIST ?? "");
-      setSnapshotMs(Date.now());
-      setBlockDate((prev) => prev || data.todayIST || "");
-      setBookings(data.bookings ?? []);
-      setBlockedSlots(data.blockedSlots ?? []);
-    } finally {
-      setLoading(false);
-    }
+  // Tracks in-flight optimistic admin actions so background syncs never
+  // overwrite an optimistic update with stale server data.
+  const pendingOpsRef = useRef(0);
+  const refreshQueuedRef = useRef(false);
+  const dataRequestRef = useRef(0);
+
+  const applySnapshot = useCallback((data: AdminSnapshot) => {
+    setMode(data.mode ?? "demo");
+    if (data.integrations) setIntegrations(data.integrations);
+    setTodayIST(data.todayIST ?? "");
+    setSnapshotMs(Date.now());
+    setBlockDate((prev) => prev || data.todayIST || "");
+    setBookings(data.bookings ?? []);
+    setBlockedSlots(sortBlocks(data.blockedSlots ?? []));
   }, []);
 
+  const loadData = useCallback(
+    async (options: { silent?: boolean; force?: boolean } = {}) => {
+      const { silent = false, force = false } = options;
+      if (!force && pendingOpsRef.current > 0) {
+        refreshQueuedRef.current = true;
+        return;
+      }
+      const reqId = ++dataRequestRef.current;
+      if (!silent) setLoading(true);
+      try {
+        const res = await fetch("/api/admin/bookings", { cache: "no-store" });
+        if (res.status === 401) {
+          setAuthenticated(false);
+          return;
+        }
+        if (!res.ok) return;
+        const data = (await res.json()) as AdminSnapshot;
+        if (reqId !== dataRequestRef.current) return;
+        if (!force && pendingOpsRef.current > 0) {
+          refreshQueuedRef.current = true;
+          return;
+        }
+        applySnapshot(data);
+        refreshQueuedRef.current = false;
+      } catch {
+        // Transient failure: keep current data; polling / focus sync retries.
+      } finally {
+        if (reqId === dataRequestRef.current) setLoading(false);
+      }
+    },
+    [applySnapshot]
+  );
+
+  // One request loads the session AND the dashboard snapshot.
   useEffect(() => {
     (async () => {
       try {
@@ -89,31 +142,59 @@ export function AdminDashboard({ hasLogo = false }: { hasLogo?: boolean }) {
         setAuthenticated(Boolean(data.authenticated));
         setAdminConfigured(data.configured !== false);
         setDemoHint(Boolean(data.demoHint));
-        if (data.authenticated) {
-          await loadData();
+        if (data.authenticated && data.dashboard) {
+          applySnapshot(data.dashboard as AdminSnapshot);
+        } else if (data.authenticated) {
+          await loadData({ silent: true });
         }
+      } catch {
+        // Show the login screen if the session check fails.
       } finally {
         setCheckingAuth(false);
       }
     })();
-  }, [loadData]);
+  }, [applySnapshot, loadData]);
+
+  // Live sync for admin: realtime events + focus/visibility + polling fallback.
+  const syncAdminData = useCallback(() => loadData({ silent: true }), [loadData]);
+  useSlotSync(syncAdminData, {
+    enabled: authenticated && !checkingAuth,
+    pollMs: 15000,
+    debounceMs: 300,
+  });
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
+    if (authenticating) return;
     setAuthError(null);
-    const res = await fetch("/api/admin/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pin }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setAuthError(data.error ?? "Invalid PIN");
-      return;
+    setAuthenticating(true);
+    try {
+      // The server verifies the PIN and returns the full dashboard snapshot in
+      // the same response, so unlocking takes a single round trip.
+      const res = await fetch("/api/admin/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error ?? "Invalid PIN");
+        return;
+      }
+      setPin("");
+      if (data.dashboard) {
+        applySnapshot(data.dashboard as AdminSnapshot);
+      }
+      setAuthenticated(true);
+      setCheckingAuth(false);
+      if (!data.dashboard) {
+        await loadData({ silent: true });
+      }
+    } catch {
+      setAuthError("Network error. Please try again.");
+    } finally {
+      setAuthenticating(false);
     }
-    setPin("");
-    setAuthenticated(true);
-    await loadData();
   }
 
   async function handleLogout() {
@@ -121,138 +202,226 @@ export function AdminDashboard({ hasLogo = false }: { hasLogo?: boolean }) {
     setAuthenticated(false);
     setBookings([]);
     setBlockedSlots([]);
+    setQuickMsg(null);
+    setFeedback(null);
   }
 
-  async function handleAddBlock(e: React.FormEvent) {
-    e.preventDefault();
-    if (!blockDate) return;
-    setBlockSubmitting(true);
-    setFeedback(null);
+  function beginPending(key: string) {
+    pendingOpsRef.current += 1;
+    setPendingKeys((prev) => ({ ...prev, [key]: true }));
+  }
+
+  function endPending(key: string) {
+    pendingOpsRef.current = Math.max(0, pendingOpsRef.current - 1);
+    setPendingKeys((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    if (pendingOpsRef.current === 0 && refreshQueuedRef.current) {
+      refreshQueuedRef.current = false;
+      void loadData({ silent: true, force: true });
+    }
+  }
+
+  /** Optimistically adds a block, then confirms with the server (rollback on error). */
+  async function optimisticAddBlock(input: {
+    blockDate: string;
+    slotTime: string | null;
+    reason: string;
+    pendingKey: string;
+    successMsg: string;
+    errorFallback: string;
+    messageSetter: (msg: string | null) => void;
+  }): Promise<boolean> {
+    const tempId = makeTempId();
+    const optimistic: BlockedSlotRecord = {
+      id: tempId,
+      barberId: "bmt-lead",
+      blockDate: input.blockDate,
+      slotTime: input.slotTime,
+      reason: input.reason,
+      createdAt: new Date().toISOString(),
+    };
+
+    beginPending(input.pendingKey);
+    input.messageSetter(null);
+    setBlockedSlots((prev) => {
+      const alreadyBlocked = prev.some(
+        (b) => b.blockDate === input.blockDate && b.slotTime === input.slotTime
+      );
+      return alreadyBlocked ? prev : sortBlocks([...prev, optimistic]);
+    });
+
     try {
       const res = await fetch("/api/admin/blocks", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          blockDate,
-          slotTime: blockSlotTime === "FULL_DAY" ? null : blockSlotTime,
-          reason: blockReason.trim() || "Blocked by barber",
+          blockDate: input.blockDate,
+          slotTime: input.slotTime,
+          reason: input.reason,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setFeedback(data.error ?? "Failed to block slot.");
-        return;
+        setBlockedSlots((prev) => prev.filter((b) => b.id !== tempId));
+        input.messageSetter(data.error ?? input.errorFallback);
+        return false;
       }
-      setBlockReason("");
-      setFeedback("Block saved — booking slots updated immediately.");
-      await loadData();
+      const saved = data.block as BlockedSlotRecord | undefined;
+      if (saved) {
+        setBlockedSlots((prev) => {
+          const withoutTempOrSaved = prev.filter((b) => b.id !== tempId && b.id !== saved.id);
+          return sortBlocks([...withoutTempOrSaved, saved]);
+        });
+      }
+      input.messageSetter(input.successMsg);
+      return true;
+    } catch {
+      setBlockedSlots((prev) => prev.filter((b) => b.id !== tempId));
+      input.messageSetter("Network error. Please try again.");
+      return false;
+    } finally {
+      endPending(input.pendingKey);
+    }
+  }
+
+  /** Optimistically removes a block, then confirms with the server (rollback on error). */
+  async function optimisticRemoveBlock(input: {
+    block: BlockedSlotRecord;
+    pendingKey: string;
+    successMsg: string;
+    errorFallback: string;
+    messageSetter: (msg: string | null) => void;
+  }): Promise<boolean> {
+    const target = input.block;
+    beginPending(input.pendingKey);
+    input.messageSetter(null);
+    setBlockedSlots((prev) => prev.filter((b) => b.id !== target.id));
+
+    try {
+      const res = await fetch(`/api/admin/blocks?id=${encodeURIComponent(target.id)}`, {
+        method: "DELETE",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setBlockedSlots((prev) =>
+          prev.some((b) => b.id === target.id) ? prev : sortBlocks([...prev, target])
+        );
+        input.messageSetter(data.error ?? input.errorFallback);
+        return false;
+      }
+      input.messageSetter(input.successMsg);
+      return true;
+    } catch {
+      setBlockedSlots((prev) =>
+        prev.some((b) => b.id === target.id) ? prev : sortBlocks([...prev, target])
+      );
+      input.messageSetter("Network error. Please try again.");
+      return false;
+    } finally {
+      endPending(input.pendingKey);
+    }
+  }
+
+  async function handleAddBlock(e: React.FormEvent) {
+    e.preventDefault();
+    if (!blockDate || blockSubmitting) return;
+    setBlockSubmitting(true);
+    setFeedback(null);
+    try {
+      const ok = await optimisticAddBlock({
+        blockDate,
+        slotTime: blockSlotTime === "FULL_DAY" ? null : blockSlotTime,
+        reason: blockReason.trim() || "Blocked by barber",
+        pendingKey: "form",
+        successMsg: "Block saved — booking slots updated immediately.",
+        errorFallback: "Failed to block slot.",
+        messageSetter: setFeedback,
+      });
+      if (ok) setBlockReason("");
     } finally {
       setBlockSubmitting(false);
     }
   }
 
-  async function handleRemoveBlock(id: string) {
-    await fetch(`/api/admin/blocks?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-    await loadData();
+  function handleRemoveBlock(id: string) {
+    const block = blockedSlots.find((b) => b.id === id);
+    if (!block) return;
+    void optimisticRemoveBlock({
+      block,
+      pendingKey: `remove:${id}`,
+      successMsg: "Block removed.",
+      errorFallback: "Could not remove block.",
+      messageSetter: setFeedback,
+    });
   }
 
   /** 1-tap walk-in blocker: blocks the next free slot today as "Walk-in customer". */
-  async function handleWalkInNow(slot: string) {
+  function handleWalkInNow(slot: string) {
     if (!todayIST || !slot) {
       setQuickMsg("No open slots left to block today.");
       return;
     }
-    setQuickBusy("walkin");
-    setQuickMsg(null);
-    try {
-      const res = await fetch("/api/admin/blocks", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          blockDate: todayIST,
-          slotTime: slot,
-          reason: "Walk-in customer",
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setQuickMsg(data.error ?? "Could not block the walk-in slot.");
-        return;
-      }
-      setQuickMsg(`Walk-in blocked at ${formatSlotLabel(slot)} — booking page updated.`);
-      await loadData();
-    } finally {
-      setQuickBusy(null);
-    }
+    void optimisticAddBlock({
+      blockDate: todayIST,
+      slotTime: slot,
+      reason: "Walk-in customer",
+      pendingKey: "walkin",
+      successMsg: `Walk-in blocked at ${formatSlotLabel(slot)} — booking page updated.`,
+      errorFallback: "Could not block the walk-in slot.",
+      messageSetter: setQuickMsg,
+    });
   }
 
   /** One tap on a slot chip: open -> block as walk-in, blocked -> reopen. */
-  async function handleQuickSlot(slot: string, existingBlock: BlockedSlotRecord | null) {
+  function handleQuickSlot(slot: string, existingBlock: BlockedSlotRecord | null) {
     if (!todayIST) return;
-    setQuickBusy(`slot:${slot}`);
-    setQuickMsg(null);
-    try {
-      const res = existingBlock
-        ? await fetch(`/api/admin/blocks?id=${encodeURIComponent(existingBlock.id)}`, {
-            method: "DELETE",
-          })
-        : await fetch("/api/admin/blocks", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              blockDate: todayIST,
-              slotTime: slot,
-              reason: "Walk-in customer",
-            }),
-          });
-      const data = await res.json();
-      if (!res.ok) {
-        setQuickMsg(data.error ?? "Could not update that slot.");
-        return;
-      }
-      setQuickMsg(
-        existingBlock
-          ? `${formatSlotLabel(slot)} reopened for bookings.`
-          : `${formatSlotLabel(slot)} blocked for a walk-in.`
-      );
-      await loadData();
-    } finally {
-      setQuickBusy(null);
+    const pendingKey = `slot:${slot}`;
+    if (existingBlock) {
+      void optimisticRemoveBlock({
+        block: existingBlock,
+        pendingKey,
+        successMsg: `${formatSlotLabel(slot)} reopened for bookings.`,
+        errorFallback: "Could not update that slot.",
+        messageSetter: setQuickMsg,
+      });
+    } else {
+      void optimisticAddBlock({
+        blockDate: todayIST,
+        slotTime: slot,
+        reason: "Walk-in customer",
+        pendingKey,
+        successMsg: `${formatSlotLabel(slot)} blocked for a walk-in.`,
+        errorFallback: "Could not update that slot.",
+        messageSetter: setQuickMsg,
+      });
     }
   }
 
   /** Emergency control: one tap closes today for all bookings, one tap reopens it. */
-  async function handleEmergencyToggle(fullDayBlock: BlockedSlotRecord | null) {
+  function handleEmergencyToggle(fullDayBlock: BlockedSlotRecord | null) {
     if (!todayIST) return;
-    setQuickBusy("emergency");
-    setQuickMsg(null);
-    try {
-      const res = fullDayBlock
-        ? await fetch(`/api/admin/blocks?id=${encodeURIComponent(fullDayBlock.id)}`, {
-            method: "DELETE",
-          })
-        : await fetch("/api/admin/blocks", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              blockDate: todayIST,
-              slotTime: null,
-              reason: "Emergency closure",
-            }),
-          });
-      const data = await res.json();
-      if (!res.ok) {
-        setQuickMsg(data.error ?? "Could not update today's closure.");
-        return;
-      }
-      setQuickMsg(
-        fullDayBlock
-          ? "Today reopened — customers can book again."
-          : "Today closed for bookings (emergency). No new slots can be held today."
-      );
-      await loadData();
-    } finally {
-      setQuickBusy(null);
+    if (fullDayBlock) {
+      void optimisticRemoveBlock({
+        block: fullDayBlock,
+        pendingKey: "emergency",
+        successMsg: "Today reopened — customers can book again.",
+        errorFallback: "Could not update today's closure.",
+        messageSetter: setQuickMsg,
+      });
+    } else {
+      void optimisticAddBlock({
+        blockDate: todayIST,
+        slotTime: null,
+        reason: "Emergency closure",
+        pendingKey: "emergency",
+        successMsg: "Today closed for bookings (emergency). No new slots can be held today.",
+        errorFallback: "Could not update today's closure.",
+        messageSetter: setQuickMsg,
+      });
     }
   }
 
@@ -298,6 +467,10 @@ export function AdminDashboard({ hasLogo = false }: { hasLogo?: boolean }) {
                     type="password"
                     inputMode="numeric"
                     required
+                    autoFocus
+                    autoComplete="current-password"
+                    enterKeyHint="done"
+                    disabled={authenticating}
                     value={pin}
                     onChange={(e) => setPin(e.target.value)}
                     placeholder="Enter ADMIN_PIN"
@@ -310,9 +483,17 @@ export function AdminDashboard({ hasLogo = false }: { hasLogo?: boolean }) {
 
                 <button
                   type="submit"
-                  className="w-full rounded-full bg-[var(--accent-primary)] py-3.5 text-base font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-primary-hover)]"
+                  disabled={authenticating || pin.trim().length === 0}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--accent-primary)] py-3.5 text-base font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-60"
                 >
-                  Unlock Dashboard
+                  {authenticating ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Unlocking...
+                    </>
+                  ) : (
+                    "Unlock Dashboard"
+                  )}
                 </button>
               </form>
 
@@ -415,7 +596,7 @@ export function AdminDashboard({ hasLogo = false }: { hasLogo?: boolean }) {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={loadData}
+              onClick={() => void loadData()}
               className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-1.5 text-sm text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -500,10 +681,10 @@ export function AdminDashboard({ hasLogo = false }: { hasLogo?: boolean }) {
             <button
               type="button"
               onClick={() => handleWalkInNow(nextWalkInSlot ?? "")}
-              disabled={quickBusy !== null || !todayIST || !nextWalkInSlot}
+              disabled={Boolean(pendingKeys.walkin || pendingKeys.emergency) || !todayIST || !nextWalkInSlot}
               className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-primary)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {quickBusy === "walkin" ? (
+              {pendingKeys.walkin ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <Zap className="h-4 w-4" />
@@ -516,14 +697,14 @@ export function AdminDashboard({ hasLogo = false }: { hasLogo?: boolean }) {
             <button
               type="button"
               onClick={() => handleEmergencyToggle(fullDayBlock)}
-              disabled={quickBusy !== null || !todayIST}
+              disabled={Boolean(pendingKeys.emergency || pendingKeys.walkin) || !todayIST}
               className={`inline-flex items-center gap-2 rounded-full border px-4 py-2.5 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                 fullDayBlock
                   ? "border-[var(--status-open)]/50 bg-[var(--bg-inset)] text-[var(--status-open)] hover:border-[var(--status-open)]"
                   : "border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)] hover:border-[var(--danger)]"
               }`}
             >
-              {quickBusy === "emergency" ? (
+              {pendingKeys.emergency ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : fullDayBlock ? (
                 <CalendarCheck className="h-4 w-4" />
@@ -549,7 +730,8 @@ export function AdminDashboard({ hasLogo = false }: { hasLogo?: boolean }) {
               {BASE_SLOTS.map((slot) => {
                 const state = getSlotState(slot);
                 const block = slotBlocks.get(slot) ?? null;
-                const busy = quickBusy === `slot:${slot}`;
+                const busy = Boolean(pendingKeys[`slot:${slot}`]);
+                const otherQuickBusy = Boolean(pendingKeys.walkin || pendingKeys.emergency);
                 const canTap =
                   (state === "open" && !fullDayBlock) || (state === "blocked" && Boolean(block));
                 const title =
@@ -568,7 +750,7 @@ export function AdminDashboard({ hasLogo = false }: { hasLogo?: boolean }) {
                   <button
                     key={slot}
                     type="button"
-                    disabled={quickBusy !== null || !todayIST || !canTap}
+                    disabled={busy || otherQuickBusy || !todayIST || !canTap}
                     onClick={() => handleQuickSlot(slot, block)}
                     title={title}
                     aria-label={`${formatSlotLabel(slot)} — ${title}`}

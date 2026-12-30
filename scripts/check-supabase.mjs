@@ -138,10 +138,32 @@ const anonBookings = await request("/rest/v1/bookings?select=id&limit=1", anonHe
 const anonBlocked = anonBookings.status === 401 || anonBookings.status === 403;
 record(anonBlocked, "Anonymous bookings read blocked (RLS)", `HTTP ${anonBookings.status}`);
 
+// 4. Realtime signal table (created by supabase/realtime.sql). Contains no PII
+//    and is the only booking-related table browsers may read.
+const slotUpdates = await request("/rest/v1/slot_updates?select=id&limit=1", serviceHeaders);
+const hasSlotUpdates = slotUpdates.status === 200;
+record(
+  hasSlotUpdates,
+  "Realtime signal table public.slot_updates",
+  hasSlotUpdates ? "present" : "missing — run supabase/realtime.sql"
+);
+
+const anonSlotUpdates = await request("/rest/v1/slot_updates?select=id&limit=1", anonHeaders);
+record(
+  anonSlotUpdates.status === 200,
+  "Anonymous realtime signal read allowed (no PII)",
+  `HTTP ${anonSlotUpdates.status}`
+);
+
 const failed = results.filter((r) => !r.ok);
 console.log("");
 if (failed.length > 0) {
-  console.log(`Result: ${failed.length} check(s) failed. Review the FAIL lines above.\n`);
+  console.log(`Result: ${failed.length} check(s) failed. Review the FAIL lines above.`);
+  if (!hasSlotUpdates) {
+    console.log("NEXT STEP: paste supabase/realtime.sql into the Supabase SQL Editor and click Run,");
+    console.log("then run `npm run db:check` again to enable instant realtime slot sync.");
+  }
+  console.log("");
   process.exit(1);
 }
 

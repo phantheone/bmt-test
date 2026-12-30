@@ -60,10 +60,16 @@ export function BookingPass({
   const readableDate = formatReadableDate(booking.bookingDate);
   const photoCount = booking.referencePhotos?.length ?? 0;
 
+  const arrivalInstruction = booking.homeAddress
+    ? "Please be ready 5 minutes before the appointment time; the appointment is a home visit."
+    : "Please arrive 5 minutes early and show this booking confirmation at the shop.";
+
   const waText = encodeURIComponent(
-    `Hi ${SHOP_CONFIG.brandName}! My slot is locked in.\nTicket: ${booking.referenceCode}\nFeature: ${booking.serviceName}\nDate: ${readableDate}\nShowtime: ${startLabel} – ${endLabel} IST${
-      photoCount > 0 ? `\nReference photos attached: ${photoCount}` : ""
-    }`
+    `Hi ${SHOP_CONFIG.brandName}, here are my appointment details.\nShop: ${SHOP_CONFIG.brandName}, ${SHOP_CONFIG.location}\nBooking ID: ${booking.referenceCode}\nService: ${booking.serviceName}\nCustomer: ${booking.customerName}\nDate: ${readableDate}\nTime: ${startLabel} – ${endLabel} IST\nAmount paid: ${formatINR(booking.amountInr)}${
+      booking.homeAddress
+        ? `\nAddress (home visit): ${booking.homeAddress}`
+        : `\nShop address: ${SHOP_CONFIG.address}`
+    }${photoCount > 0 ? `\nReference photos: ${photoCount}` : ""}\n${arrivalInstruction}`
   );
 
   return (
@@ -72,15 +78,15 @@ export function BookingPass({
       <div className="no-print mb-6 text-center">
         <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-1.5 font-mono text-xs uppercase tracking-[0.2em] text-[var(--accent-primary)]">
           <Sparkles className="h-3.5 w-3.5" />
-          Ticket Issued • Keep For Entry
+          Booking Confirmed • Payment Received
         </span>
         <h2 className="mt-3 text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-3xl">
-          You&apos;re On The Call Sheet.
+          Your appointment is confirmed.
         </h2>
         <p className="mt-1.5 font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">
           {isSimulated
-            ? "Razorpay Test Mode • Simulated Payment Receipt"
-            : "Razorpay Verified • Payment Receipt"}
+            ? "Razorpay Test Mode • Test Payment Receipt"
+            : "Payment Verified via Razorpay • Receipt"}
         </p>
       </div>
 
@@ -90,11 +96,11 @@ export function BookingPass({
         <div className="flex items-center justify-between gap-2 border-b-2 border-[var(--ticket-ink)] bg-[var(--ticket-ink)] px-5 py-2.5 font-mono text-xs font-bold uppercase tracking-[0.2em] text-[var(--ticket-paper)] sm:px-6">
           <span className="inline-flex items-center gap-1.5">
             <span>★</span>
-            ADMIT ONE
+            APPOINTMENT
             <span>★</span>
           </span>
-          <span className="hidden sm:inline">BMT PREMIERE CUTS • SHILLONG</span>
-          <span>NO. {booking.referenceCode}</span>
+          <span className="hidden sm:inline">BMT LIFEPRINT • SHILLONG</span>
+          <span>ID: {booking.referenceCode}</span>
         </div>
 
         {/* Main Ticket Split: Left Feature Body | Tear-Off Stub */}
@@ -112,7 +118,7 @@ export function BookingPass({
               <BrandLogo compact hasLogo={hasLogo} variant="dark" />
               <div className="h-7 w-px bg-[var(--ticket-ink)]/20" />
               <div className="font-mono text-xs uppercase leading-tight tracking-widest text-[var(--ticket-ink)]/70">
-                <div>Official Cut Pass</div>
+                <div>Booking Confirmation</div>
                 <div className="font-bold text-[var(--ticket-ink)]">{SHOP_CONFIG.location}</div>
               </div>
             </div>
@@ -120,7 +126,7 @@ export function BookingPass({
             {/* Feature Title */}
             <div className="border-y-2 border-[var(--ticket-ink)] py-3.5">
               <p className="font-mono text-xs font-bold uppercase tracking-[0.2em] text-[var(--ticket-ink)]/60">
-                Now Showing • Feature
+                Service
               </p>
               <h3 className="mt-1 pr-20 text-2xl font-black uppercase tracking-tight text-[var(--ticket-ink)] sm:text-3xl">
                 {booking.serviceName}
@@ -138,20 +144,20 @@ export function BookingPass({
 
               <div className="rounded-lg border border-[var(--ticket-ink)]/25 bg-white/60 px-3 py-2.5">
                 <p className="font-mono text-xs font-bold uppercase tracking-wider text-[var(--ticket-ink)]/55">
-                  Showtime (IST)
+                  Time (IST)
                 </p>
                 <p className="mt-1 font-mono font-bold text-[var(--ticket-ink)]">{startLabel}</p>
                 <p className="font-mono text-xs text-[var(--ticket-ink)]/65">
-                  ends {endLabel} ({booking.durationMinutes}m)
+                  to {endLabel} ({booking.durationMinutes} min)
                 </p>
               </div>
 
               <div className="col-span-2 rounded-lg border border-[var(--ticket-ink)]/25 bg-white/60 px-3 py-2.5 sm:col-span-1">
                 <p className="font-mono text-xs font-bold uppercase tracking-wider text-[var(--ticket-ink)]/55">
-                  Seat / Chair
+                  Booking ID
                 </p>
                 <p className="mt-1 font-mono text-base font-black tracking-wider text-[var(--ticket-ink)]">
-                  CHAIR 01
+                  {booking.referenceCode}
                 </p>
               </div>
             </div>
@@ -160,7 +166,7 @@ export function BookingPass({
             <div className="mt-4 space-y-2 border-t border-dashed border-[var(--ticket-ink)]/30 pt-3.5 text-sm">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span className="font-mono text-xs font-bold uppercase tracking-wider text-[var(--ticket-ink)]/60">
-                  Guest
+                  Customer
                 </span>
                 <span className="font-semibold text-[var(--ticket-ink)]">
                   {booking.customerName}{" "}
@@ -178,7 +184,7 @@ export function BookingPass({
                     </>
                   ) : (
                     <>
-                      <MapPin className="h-3.5 w-3.5" /> Venue
+                      <MapPin className="h-3.5 w-3.5" /> Location
                     </>
                   )}
                 </span>
@@ -190,10 +196,10 @@ export function BookingPass({
               {booking.styleNote && (
                 <div className="flex items-start justify-between gap-3">
                   <span className="shrink-0 font-mono text-xs font-bold uppercase tracking-wider text-[var(--ticket-ink)]/60">
-                    Director&apos;s Note
+                    Style Note
                   </span>
-                  <span className="text-right text-sm italic text-[var(--ticket-ink)]/85">
-                    &ldquo;{booking.styleNote}&rdquo;
+                  <span className="text-right text-sm text-[var(--ticket-ink)]/85">
+                    {booking.styleNote}
                   </span>
                 </div>
               )}
@@ -203,7 +209,7 @@ export function BookingPass({
             {photoCount > 0 && (
               <div className="mt-4 border-t border-dashed border-[var(--ticket-ink)]/30 pt-3.5">
                 <p className="mb-2 font-mono text-xs font-bold uppercase tracking-wider text-[var(--ticket-ink)]/60">
-                  Reference Look ({photoCount}/3 Attached)
+                  Reference Photos ({photoCount}/3)
                 </p>
                 <div className="flex gap-2">
                   {booking.referencePhotos.map((src, idx) => (
@@ -242,10 +248,10 @@ export function BookingPass({
             <div className="space-y-1.5">
               <div className="inline-flex items-center gap-1 font-mono text-xs font-bold uppercase tracking-wider text-[var(--ticket-ink)]/60">
                 <Scissors className="h-3.5 w-3.5" />
-                Tear Stub
+                Summary
               </div>
               <div className="rounded-xl border-2 border-[var(--ticket-ink)] bg-[var(--ticket-ink)] px-4 py-2.5 text-[var(--ticket-paper)]">
-                <p className="font-mono text-xs uppercase tracking-wider opacity-75">Admission</p>
+                <p className="font-mono text-xs uppercase tracking-wider opacity-75">Amount Paid</p>
                 <p className="font-mono text-2xl font-black tabular-nums leading-tight sm:text-3xl">
                   {formatINR(booking.amountInr)}
                 </p>
@@ -258,7 +264,9 @@ export function BookingPass({
                 {booking.referenceCode}
               </p>
               <p className="text-center font-mono text-xs uppercase tracking-wider text-[var(--ticket-ink)]/60">
-                Non-transferable • Arrive 5m early
+                {booking.homeAddress
+                  ? "Be ready 5 minutes before your appointment"
+                  : "Arrive 5 minutes early • Show this confirmation"}
               </p>
             </div>
           </div>
@@ -266,8 +274,8 @@ export function BookingPass({
 
         {/* Bottom cinema ribbon */}
         <div className="flex items-center justify-between gap-2 border-t-2 border-[var(--ticket-ink)] bg-[var(--ticket-ink)] px-5 py-2 font-mono text-xs uppercase tracking-[0.16em] text-[var(--ticket-paper)]/75 sm:px-6">
-          <span>IG {SHOP_CONFIG.instagramHandle}</span>
-          <span>PRESENT AT {SHOP_CONFIG.brandName.toUpperCase()}</span>
+          <span>Instagram {SHOP_CONFIG.instagramHandle}</span>
+          <span>{SHOP_CONFIG.brandName} • {SHOP_CONFIG.location}</span>
         </div>
       </div>
 
@@ -279,7 +287,7 @@ export function BookingPass({
           className="inline-flex items-center justify-center gap-2 rounded-full bg-[var(--accent-primary)] px-5 py-3.5 text-base font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-primary-hover)]"
         >
           <Printer className="h-4 w-4" />
-          Screenshot / Print Ticket
+          Print Booking
         </button>
 
         <a
@@ -299,7 +307,7 @@ export function BookingPass({
         className="no-print mx-auto mt-4 flex items-center justify-center gap-1.5 py-2 text-sm text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
       >
         <RotateCcw className="h-4 w-4" />
-        Book another slot
+        Book another appointment
       </button>
     </div>
   );

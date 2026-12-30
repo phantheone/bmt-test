@@ -3,8 +3,8 @@ import { getIntegrationStatus, getServiceById, isLiveMode } from "@/lib/config";
 import { computeSlotAvailability, groupSlotsByTimeOfDay } from "@/lib/slots";
 import {
   createBookingHold,
-  listAllBookingsAndBlocks,
   listBookingsAndBlocksForDate,
+  listBookingsAndBlocksForMonth,
 } from "@/lib/store";
 import { publicConfigErrorResponse } from "@/lib/production";
 import { getISTNow, getMonthDays, isValidDateStr } from "@/lib/time";
@@ -12,6 +12,8 @@ import { createHoldSchema } from "@/lib/validation";
 import type { DayAvailabilitySummary } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "no-store, max-age=0" };
 
 export async function GET(request: NextRequest) {
   try {
@@ -34,7 +36,7 @@ export async function GET(request: NextRequest) {
       const year = Number(yearStr);
       const monthIndex0 = Number(monthStr) - 1;
       const days = getMonthDays(year, monthIndex0);
-      const { bookings, blockedSlots } = await listAllBookingsAndBlocks();
+      const { bookings, blockedSlots } = await listBookingsAndBlocksForMonth(year, monthIndex0);
 
       const summaries: DayAvailabilitySummary[] = days.map((day) => {
         const isSunday = day.dayOfWeek === 0;
@@ -58,13 +60,16 @@ export async function GET(request: NextRequest) {
         };
       });
 
-      return NextResponse.json({
-        mode: isLiveMode() ? "live" : "demo",
-        integrations: getIntegrationStatus(),
-        month: monthParam,
-        todayIST: istNow.dateStr,
-        days: summaries,
-      });
+      return NextResponse.json(
+        {
+          mode: isLiveMode() ? "live" : "demo",
+          integrations: getIntegrationStatus(),
+          month: monthParam,
+          todayIST: istNow.dateStr,
+          days: summaries,
+        },
+        { headers: NO_STORE_HEADERS }
+      );
     }
 
     const targetDate = dateParam && isValidDateStr(dateParam) ? dateParam : istNow.dateStr;
@@ -76,18 +81,21 @@ export async function GET(request: NextRequest) {
       blockedSlots,
     });
 
-    return NextResponse.json({
-      mode: isLiveMode() ? "live" : "demo",
-      integrations: getIntegrationStatus(),
-      date: targetDate,
-      todayIST: istNow.dateStr,
-      service,
-      slots,
-      grouped: groupSlotsByTimeOfDay(slots),
-      fullDayBlocked: blockedSlots.some(
-        (b) => b.blockDate === targetDate && b.slotTime === null
-      ),
-    });
+    return NextResponse.json(
+      {
+        mode: isLiveMode() ? "live" : "demo",
+        integrations: getIntegrationStatus(),
+        date: targetDate,
+        todayIST: istNow.dateStr,
+        service,
+        slots,
+        grouped: groupSlotsByTimeOfDay(slots),
+        fullDayBlocked: blockedSlots.some(
+          (b) => b.blockDate === targetDate && b.slotTime === null
+        ),
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   } catch (error) {
     console.error("GET /api/bookings error:", error);
     if (isMissingSchemaError(error)) {

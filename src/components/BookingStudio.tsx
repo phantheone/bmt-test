@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, Clock, Home, Sparkles } from "lucide-react";
 import { SERVICES } from "@/lib/config";
+import { useSlotSync } from "@/hooks/use-slot-sync";
 import { formatINR, formatShortDate, formatSlotEndLabel, formatSlotLabel, getDayOfWeekFromDateStr, addDaysToDateStr } from "@/lib/time";
 import type {
   BookingRecord,
@@ -58,64 +59,87 @@ export function BookingStudio({
     simulated: boolean;
   } | null>(null);
 
-  const fetchMonth = useCallback(async () => {
-    setLoadingMonth(true);
-    try {
-      const monthStr = `${calYear}-${String(calMonth0 + 1).padStart(2, "0")}`;
-      const res = await fetch(
-        `/api/bookings?month=${monthStr}&serviceId=${selectedService.id}`,
-        { cache: "no-store" }
-      );
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.integrations) setIntegrations(data.integrations);
-      if (data.todayIST) setTodayIST(data.todayIST);
-      setDaySummaries(data.days ?? []);
-    } finally {
-      setLoadingMonth(false);
-    }
-  }, [calYear, calMonth0, selectedService.id]);
+  const monthReqRef = useRef(0);
+  const slotsReqRef = useRef(0);
 
-  const fetchSlots = useCallback(async () => {
-    setLoadingSlots(true);
-    try {
-      const res = await fetch(
-        `/api/bookings?date=${selectedDate}&serviceId=${selectedService.id}`,
-        { cache: "no-store" }
-      );
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.integrations) setIntegrations(data.integrations);
-      if (data.todayIST) setTodayIST(data.todayIST);
-      setGrouped(data.grouped ?? { Morning: [], Afternoon: [], Evening: [] });
-      setFullDayBlocked(Boolean(data.fullDayBlocked));
-      setSelectedSlot((prev) => {
-        if (!prev) return null;
-        const stillOpen = (data.slots as SlotAvailability[] | undefined)?.some(
-          (s) => s.time === prev && s.available
+  const fetchMonth = useCallback(
+    async (silent = false) => {
+      const reqId = ++monthReqRef.current;
+      if (!silent) setLoadingMonth(true);
+      try {
+        const monthStr = `${calYear}-${String(calMonth0 + 1).padStart(2, "0")}`;
+        const res = await fetch(
+          `/api/bookings?month=${monthStr}&serviceId=${selectedService.id}`,
+          { cache: "no-store" }
         );
-        return stillOpen ? prev : null;
-      });
-    } finally {
-      setLoadingSlots(false);
-    }
-  }, [selectedDate, selectedService.id]);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (reqId !== monthReqRef.current) return;
+        if (data.integrations) setIntegrations(data.integrations);
+        if (data.todayIST) setTodayIST(data.todayIST);
+        setDaySummaries(data.days ?? []);
+      } catch {
+        // Keep the last known availability on transient network errors.
+      } finally {
+        if (reqId === monthReqRef.current) setLoadingMonth(false);
+      }
+    },
+    [calYear, calMonth0, selectedService.id]
+  );
 
+  const fetchSlots = useCallback(
+    async (silent = false) => {
+      const reqId = ++slotsReqRef.current;
+      if (!silent) setLoadingSlots(true);
+      try {
+        const res = await fetch(
+          `/api/bookings?date=${selectedDate}&serviceId=${selectedService.id}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (reqId !== slotsReqRef.current) return;
+        if (data.integrations) setIntegrations(data.integrations);
+        if (data.todayIST) setTodayIST(data.todayIST);
+        setGrouped(data.grouped ?? { Morning: [], Afternoon: [], Evening: [] });
+        setFullDayBlocked(Boolean(data.fullDayBlocked));
+        setSelectedSlot((prev) => {
+          if (!prev) return null;
+          const stillOpen = (data.slots as SlotAvailability[] | undefined)?.some(
+            (s) => s.time === prev && s.available
+          );
+          return stillOpen ? prev : null;
+        });
+      } catch {
+        // Keep the last known availability on transient network errors.
+      } finally {
+        if (reqId === slotsReqRef.current) setLoadingSlots(false);
+      }
+    },
+    [selectedDate, selectedService.id]
+  );
+
+  // Initial / selection-change loads use promise callbacks (no sync setState
+  // inside the effect body; keeps React's effect lint rules happy).
   useEffect(() => {
     let cancelled = false;
+    const reqId = ++monthReqRef.current;
     const monthStr = `${calYear}-${String(calMonth0 + 1).padStart(2, "0")}`;
     fetch(`/api/bookings?month=${monthStr}&serviceId=${selectedService.id}`, {
       cache: "no-store",
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (cancelled || !data) return;
+        if (cancelled || !data || reqId !== monthReqRef.current) return;
         if (data.integrations) setIntegrations(data.integrations);
         if (data.todayIST) setTodayIST(data.todayIST);
         setDaySummaries(data.days ?? []);
       })
+      .catch(() => {
+        // Keep the last known availability on transient network errors.
+      })
       .finally(() => {
-        if (!cancelled) setLoadingMonth(false);
+        if (!cancelled && reqId === monthReqRef.current) setLoadingMonth(false);
       });
     return () => {
       cancelled = true;
@@ -124,12 +148,13 @@ export function BookingStudio({
 
   useEffect(() => {
     let cancelled = false;
+    const reqId = ++slotsReqRef.current;
     fetch(`/api/bookings?date=${selectedDate}&serviceId=${selectedService.id}`, {
       cache: "no-store",
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (cancelled || !data) return;
+        if (cancelled || !data || reqId !== slotsReqRef.current) return;
         if (data.integrations) setIntegrations(data.integrations);
         if (data.todayIST) setTodayIST(data.todayIST);
         setGrouped(data.grouped ?? { Morning: [], Afternoon: [], Evening: [] });
@@ -142,13 +167,29 @@ export function BookingStudio({
           return stillOpen ? prev : null;
         });
       })
+      .catch(() => {
+        // Keep the last known availability on transient network errors.
+      })
       .finally(() => {
-        if (!cancelled) setLoadingSlots(false);
+        if (!cancelled && reqId === slotsReqRef.current) setLoadingSlots(false);
       });
     return () => {
       cancelled = true;
     };
   }, [selectedDate, selectedService.id]);
+
+  // Live sync: instant Supabase Realtime events + focus/visibility refetch +
+  // light polling. Paused while checkout is open so our own pending hold
+  // doesn't deselect the slot being paid for or unmount the payment modal.
+  const refreshAvailabilitySilently = useCallback(async () => {
+    await Promise.all([fetchMonth(true), fetchSlots(true)]);
+  }, [fetchMonth, fetchSlots]);
+
+  useSlotSync(refreshAvailabilitySilently, {
+    enabled: !checkoutOpen && !confirmedResult,
+    pollMs: 20000,
+    debounceMs: 350,
+  });
 
   function handlePrevMonth() {
     if (calMonth0 === 0) {
@@ -186,8 +227,8 @@ export function BookingStudio({
         onBookAnother={() => {
           setConfirmedResult(null);
           setSelectedSlot(null);
-          fetchSlots();
-          fetchMonth();
+          void fetchSlots(true);
+          void fetchMonth(true);
         }}
       />
     );
@@ -416,14 +457,14 @@ export function BookingStudio({
           selectedSlot={selectedSlot}
           onClose={() => setCheckoutOpen(false)}
           onSlotConflict={() => {
-            fetchSlots();
-            fetchMonth();
+            void fetchSlots(true);
+            void fetchMonth(true);
           }}
           onConfirmed={(booking, simulated) => {
             setCheckoutOpen(false);
             setConfirmedResult({ booking, simulated });
-            fetchSlots();
-            fetchMonth();
+            void fetchSlots(true);
+            void fetchMonth(true);
           }}
         />
       )}

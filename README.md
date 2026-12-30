@@ -11,6 +11,7 @@ Built with **Next.js 16 (App Router)**, **React 19**, **Tailwind CSS v4**, **Sup
 - **3-step booking flow** — Service → Calendar (IST) → Morning / Afternoon / Evening slots.
 - **2 switchable themes** (saved in `localStorage`): Dark (pitch-black `#09090B` + warm bone `#F4F4F0` with ember accents) and a warm-bone editorial Light mode.
 - **Precision Street type system**: Space Grotesk 600–700 for headings, Plus Jakarta Sans 400–500 for UI/body copy, and Geist Mono 500–600 for slot times, prices and compact labels.
+- **Live slot sync across devices** — Supabase Realtime pushes every hold, cancellation, confirmation, and admin block/closure to all open booking pages and `/admin` dashboards instantly. Focus/visibility refetch and short polling cover returning mobile tabs and act as a fallback.
 - **5-minute atomic slot holds** — pending holds block double-booking; expired holds release automatically. Every timer is real.
 - **Razorpay Checkout** — server-created orders, HMAC-SHA256 signature verification, idempotent confirmation.
 - **Demo mode out of the box** — no keys required. Uses an in-memory seeded database and a simulated Razorpay test checkout that exercises the exact same hold → order → verify flow.
@@ -77,6 +78,8 @@ Test credentials: use Razorpay's standard test card `4111 1111 1111 1111` (any f
    - `create_booking_hold(...)` RPC with an advisory lock and overlap checks, executable only by `service_role`
 
    The schema is idempotent — safe to run again after updates.
+
+   **Also run [`supabase/realtime.sql`](supabase/realtime.sql)** in the SQL Editor (safe to re-run). It creates the PII-free `slot_updates` signal table plus triggers on `bookings` and `blocked_slots`, and adds `slot_updates` to the `supabase_realtime` publication. Browsers cannot subscribe to `bookings` directly (its RLS blocks anonymous reads to protect customer data), so the signals table is what makes `postgres_changes` realtime work safely. Without this file the app still works but falls back to focus refetch + 15–20s polling.
 3. Copy keys from **Project Settings → API** into `.env.local` (leave `NEXT_PUBLIC_APP_MODE=demo` for now):
 
    ```env
@@ -91,7 +94,7 @@ Test credentials: use Razorpay's standard test card `4111 1111 1111 1111` (any f
    npm run db:check
    ```
 
-   It verifies the keys, all four tables, the `create_booking_hold` RPC, the seeded services/barber, and that RLS blocks anonymous reads of `bookings`. Until the schema is applied it exits with the exact next step.
+   It verifies the keys, all four tables, the `create_booking_hold` RPC, the realtime `slot_updates` signal table, the seeded services/barber, and that RLS blocks anonymous reads of `bookings`. Until the schema/realtime SQL is applied it exits with the exact next step.
 
 5. Once `db:check` reports **READY**, set `NEXT_PUBLIC_APP_MODE=live` in `.env.local` and restart `npm run dev`. The header pills switch to **SUPABASE LIVE** (and **RAZORPAY TEST** if Razorpay test keys are set).
 
@@ -115,7 +118,7 @@ Copy `.env.example` to `.env.local` and fill in what you need.
 | `NEXT_PUBLIC_APP_MODE` | `demo` (local in-memory store) or `live` (Supabase) |
 | `NEXT_PUBLIC_SITE_URL` | Canonical site URL (optional) |
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon key (public) |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon/publishable key (public; also used by the browser for Realtime `slot_updates` subscriptions) |
 | `SUPABASE_SERVICE_ROLE_KEY` | **Server-only** Supabase service role key |
 | `NEXT_PUBLIC_RAZORPAY_KEY_ID` | Razorpay Key ID (`rzp_test_...` or `rzp_live_...`) |
 | `RAZORPAY_KEY_SECRET` | **Server-only** Razorpay Key Secret |
@@ -139,6 +142,9 @@ On a production build (`NODE_ENV=production`, including Vercel):
 
 Go to [`/admin`](http://localhost:3000/admin) and enter the PIN (default `2026`).
 
+- **One-step PIN unlock** — the login request returns the full dashboard snapshot, so unlocking takes one round trip. Already-signed-in visits load the session and data in one request too.
+- **Instant controls** — all block controls update the UI immediately (optimistic) and roll back only if the server rejects the change.
+- **Live sync** — new bookings, holds, cancellations, and blocks from other devices appear automatically without pressing Refresh.
 - **Quick Controls** (always visible):
   - **Walk-in Now** — one tap blocks the next free slot today (or the slot currently in progress) as a walk-in.
   - **Today's slot chips** — tap any open slot to block it for a walk-in, tap a blocked slot to reopen it; booked/held/past slots are locked.
@@ -178,7 +184,12 @@ src/
     time.ts                  IST date/time helpers
     validation.ts            Zod schemas
     admin-auth.ts            Signed admin cookie
+    admin-dashboard.ts       Shared admin dashboard snapshot (single-round-trip login)
+    realtime-client.ts       Browser Supabase client + slot_updates subscription
+  hooks/
+    use-slot-sync.ts         Realtime + focus/visibility refetch + polling fallback
 supabase/schema.sql          Tables, RLS, atomic hold RPC, grants
+supabase/realtime.sql        PII-free slot_updates signal table, triggers, publication
 public/images/               Logo + portfolio photos
 ```
 
@@ -277,7 +288,9 @@ Set every variable for **Production** and **Preview**, then redeploy.
 - [ ] After payment, the booking pass appears and the booking shows as Confirmed in `/admin`.
 - [ ] Cancelling Razorpay Checkout frees the slot immediately.
 - [ ] `/admin` unlocks only with your new `ADMIN_PIN` (not `2026`); wrong PINs are rejected.
-- [ ] In `/admin`, Walk-in Now, tapping a slot chip, Emergency Close Today, and Reopen Today all update the public booking page.
+- [ ] In `/admin`, Walk-in Now, tapping a slot chip, Emergency Close Today, and Reopen Today update the admin UI immediately and the public booking page without a manual refresh (open the booking page on a second device/tab to confirm realtime sync).
+- [ ] On a second browser, create a hold/cancel/confirm a booking and confirm `/admin` and other open booking pages update automatically.
+- [ ] Switching away from the site on your phone and returning refreshes availability immediately.
 - [ ] Supabase Table Editor shows the booking row with status `confirmed` and a Razorpay payment ID.
 - [ ] Only after all of the above pass should you consider replacing test keys with live Razorpay keys.
 

@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { SHOP_CONFIG, getServiceById, isLiveMode } from "./config";
 import { getOccupiedSlotsForStart, isBookingActive } from "./slots";
 import { getSupabaseAdmin } from "./supabase";
-import { addDaysToDateStr, getDayOfWeekFromDateStr, getISTNow } from "./time";
+import { addDaysToDateStr, getDayOfWeekFromDateStr, getISTNow, getMonthDays } from "./time";
 import type { BlockedSlotRecord, BookingRecord } from "./types";
 
 interface MockStore {
@@ -190,6 +190,59 @@ export async function listBookingsAndBlocksForDate(dateStr: string): Promise<{
   };
 }
 
+/** Date-bounded availability query for the calendar month view. */
+export async function listBookingsAndBlocksForMonth(
+  year: number,
+  month0: number
+): Promise<{
+  bookings: BookingRecord[];
+  blockedSlots: BlockedSlotRecord[];
+}> {
+  const days = getMonthDays(year, month0);
+  if (days.length === 0) return { bookings: [], blockedSlots: [] };
+  const firstDate = days[0].dateStr;
+  const lastDate = days[days.length - 1].dateStr;
+
+  if (isLiveMode()) {
+    const supabase = getSupabaseAdmin();
+    const [{ data: bData, error: bErr }, { data: blData, error: blErr }] = await Promise.all([
+      supabase
+        .from("bookings")
+        .select("*")
+        .gte("booking_date", firstDate)
+        .lte("booking_date", lastDate)
+        .in("status", ["pending", "confirmed"])
+        .order("booking_date", { ascending: true })
+        .order("start_slot", { ascending: true }),
+      supabase
+        .from("blocked_slots")
+        .select("*")
+        .gte("block_date", firstDate)
+        .lte("block_date", lastDate),
+    ]);
+    if (bErr) throw bErr;
+    if (blErr) throw blErr;
+    return {
+      bookings: (bData ?? []).map((r) => mapSupabaseBooking(r as Record<string, unknown>)),
+      blockedSlots: (blData ?? []).map((r) => mapSupabaseBlock(r as Record<string, unknown>)),
+    };
+  }
+
+  const store = getMockStore();
+  return {
+    bookings: store.bookings.filter(
+      (b) =>
+        b.bookingDate >= firstDate &&
+        b.bookingDate <= lastDate &&
+        b.status !== "cancelled" &&
+        b.status !== "expired"
+    ),
+    blockedSlots: store.blockedSlots.filter(
+      (bl) => bl.blockDate >= firstDate && bl.blockDate <= lastDate
+    ),
+  };
+}
+
 export async function listAllBookingsAndBlocks(): Promise<{
   bookings: BookingRecord[];
   blockedSlots: BlockedSlotRecord[];
@@ -200,6 +253,7 @@ export async function listAllBookingsAndBlocks(): Promise<{
       supabase
         .from("bookings")
         .select("*")
+        .in("status", ["pending", "confirmed"])
         .order("booking_date", { ascending: true })
         .order("start_slot", { ascending: true }),
       supabase
@@ -216,9 +270,11 @@ export async function listAllBookingsAndBlocks(): Promise<{
   }
 
   const store = getMockStore();
-  const bookings = [...store.bookings].sort((a, b) =>
-    `${a.bookingDate} ${a.startSlot}`.localeCompare(`${b.bookingDate} ${b.startSlot}`)
-  );
+  const bookings = store.bookings
+    .filter((b) => b.status === "pending" || b.status === "confirmed")
+    .sort((a, b) =>
+      `${a.bookingDate} ${a.startSlot}`.localeCompare(`${b.bookingDate} ${b.startSlot}`)
+    );
   const blockedSlots = [...store.blockedSlots].sort((a, b) =>
     `${a.blockDate} ${a.slotTime ?? "00:00"}`.localeCompare(`${b.blockDate} ${b.slotTime ?? "00:00"}`)
   );
@@ -377,6 +433,25 @@ export async function confirmBooking(
 ): Promise<BookingRecord> {
   if (isLiveMode()) {
     const supabase = getSupabaseAdmin();
+    const nowIso = new Date().toISOString();
+    // Fast path: one conditional UPDATE confirms an unexpired pending hold.
+    const { data, error } = await supabase
+      .from("bookings")
+      .update({
+        status: "confirmed",
+        razorpay_order_id: razorpayOrderId,
+        razorpay_payment_id: razorpayPaymentId,
+        updated_at: nowIso,
+      })
+      .eq("id", bookingId)
+      .eq("status", "pending")
+      .gt("expires_at", nowIso)
+      .select("*")
+      .maybeSingle();
+    if (error) throw error;
+    if (data) return mapSupabaseBooking(data as Record<string, unknown>);
+
+    // No row updated: distinguish idempotent retry, expiry, or missing.
     const { data: current, error: currentErr } = await supabase
       .from("bookings")
       .select("*")
@@ -387,23 +462,7 @@ export async function confirmBooking(
     if (current.status === "confirmed") {
       return mapSupabaseBooking(current as Record<string, unknown>);
     }
-
-    const { data, error } = await supabase
-      .from("bookings")
-      .update({
-        status: "confirmed",
-        razorpay_order_id: razorpayOrderId,
-        razorpay_payment_id: razorpayPaymentId,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", bookingId)
-      .eq("status", "pending")
-      .gt("expires_at", new Date().toISOString())
-      .select("*")
-      .maybeSingle();
-    if (error) throw error;
-    if (!data) throw new Error("HOLD_EXPIRED");
-    return mapSupabaseBooking(data as Record<string, unknown>);
+    throw new Error("HOLD_EXPIRED");
   }
 
   const store = getMockStore();
@@ -441,6 +500,32 @@ export async function releaseBookingHold(bookingId: string): Promise<boolean> {
   return true;
 }
 
+// Cache the default barber id per warm serverless instance so admin taps do
+// not spend an extra database round trip resolving it every time.
+let defaultBarberIdPromise: Promise<string> | null = null;
+
+async function getDefaultBarberId(): Promise<string> {
+  if (!defaultBarberIdPromise) {
+    const supabase = getSupabaseAdmin();
+    defaultBarberIdPromise = (async () => {
+      const { data, error } = await supabase
+        .from("barbers")
+        .select("id")
+        .eq("slug", SHOP_CONFIG.defaultBarberId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) {
+        throw new Error("Default barber row missing — re-run supabase/schema.sql.");
+      }
+      return String(data.id);
+    })().catch((err) => {
+      defaultBarberIdPromise = null;
+      throw err;
+    });
+  }
+  return defaultBarberIdPromise;
+}
+
 export async function addBlockedSlot(input: {
   blockDate: string;
   slotTime: string | null;
@@ -448,50 +533,24 @@ export async function addBlockedSlot(input: {
 }): Promise<BlockedSlotRecord> {
   if (isLiveMode()) {
     const supabase = getSupabaseAdmin();
-    const { data: barber, error: barberErr } = await supabase
-      .from("barbers")
-      .select("id")
-      .eq("slug", SHOP_CONFIG.defaultBarberId)
-      .maybeSingle();
-    if (barberErr) throw barberErr;
-    if (!barber) {
-      throw new Error("Default barber row missing — re-run supabase/schema.sql.");
-    }
+    const barberId = await getDefaultBarberId();
 
-    // Same dedupe behaviour as the local store: return the existing block if present.
-    const findExisting = async () => {
-      let query = supabase
-        .from("blocked_slots")
-        .select("*")
-        .eq("barber_id", barber.id)
-        .eq("block_date", input.blockDate);
-      query = input.slotTime === null ? query.is("slot_time", null) : query.eq("slot_time", input.slotTime);
-      const { data: existing, error: existingErr } = await query.maybeSingle();
-      if (existingErr) throw existingErr;
-      return existing ? mapSupabaseBlock(existing as Record<string, unknown>) : null;
-    };
-
-    const existing = await findExisting();
-    if (existing) return existing;
-
+    // Single atomic upsert: the unique (barber, date, slot) index (NULLS NOT
+    // DISTINCT) makes rapid taps idempotent and returns the existing/new row.
     const { data, error } = await supabase
       .from("blocked_slots")
-      .insert({
-        barber_id: barber.id,
-        block_date: input.blockDate,
-        slot_time: input.slotTime,
-        reason: input.reason,
-      })
+      .upsert(
+        {
+          barber_id: barberId,
+          block_date: input.blockDate,
+          slot_time: input.slotTime,
+          reason: input.reason,
+        },
+        { onConflict: "barber_id,block_date,slot_time" }
+      )
       .select("*")
       .single();
-    if (error) {
-      // 23505 = unique_violation from the (barber, date, slot) index — a concurrent tap won the race.
-      if (error.code === "23505") {
-        const raced = await findExisting();
-        if (raced) return raced;
-      }
-      throw error;
-    }
+    if (error) throw error;
     return mapSupabaseBlock(data as Record<string, unknown>);
   }
 
