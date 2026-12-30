@@ -73,7 +73,7 @@ export function BookingPass({
   );
 
   return (
-    <div className="mx-auto max-w-3xl px-4 py-8 sm:py-12">
+    <div id="booking-pass" className="mx-auto max-w-3xl scroll-mt-2 px-4 py-8 sm:py-12">
       {/* Banner above ticket */}
       <div className="no-print mb-6 text-center">
         <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-1.5 font-mono text-xs uppercase tracking-[0.2em] text-[var(--accent-primary)]">

@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
-import Link from "next/link";
-import { Clock, MapPin, Moon, ShieldCheck, Sun } from "lucide-react";
+import { Clock, MapPin, Moon, Sun } from "lucide-react";
 import { SHOP_CONFIG } from "@/lib/config";
 import { isShopOpenNow } from "@/lib/time";
 import { BrandLogo } from "./BrandLogo";
@@ -143,14 +142,6 @@ export function ShopHeader({ hasLogo = false }: { hasLogo?: boolean }) {
               <span className="sm:hidden">IG</span>
             </a>
 
-            <Link
-              href="/admin"
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-1.5 text-sm text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              title="Barber Admin"
-            >
-              <ShieldCheck className="h-4 w-4" />
-              <span className="hidden sm:inline">Barber</span>
-            </Link>
           </div>
         </div>
 

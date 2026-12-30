@@ -49,6 +49,7 @@ export function BookingStudio({
   const [loadingSlots, setLoadingSlots] = useState<boolean>(true);
 
   const [selectedSlot, setSelectedSlot] = useState<string | null>(null);
+  const [slotNotice, setSlotNotice] = useState<string | null>(null);
   const [integrations, setIntegrations] = useState<{
     database: "supabase" | "local";
     razorpay: "live" | "test" | "demo";
@@ -61,6 +62,7 @@ export function BookingStudio({
 
   const monthReqRef = useRef(0);
   const slotsReqRef = useRef(0);
+  const pendingSyncRef = useRef(false);
 
   const fetchMonth = useCallback(
     async (silent = false) => {
@@ -179,17 +181,47 @@ export function BookingStudio({
   }, [selectedDate, selectedService.id]);
 
   // Live sync: instant Supabase Realtime events + focus/visibility refetch +
-  // light polling. Paused while checkout is open so our own pending hold
-  // doesn't deselect the slot being paid for or unmount the payment modal.
+  // light polling. The subscription stays alive the whole time; while checkout
+  // is open we only defer the UI refresh (so our own pending hold doesn't
+  // deselect the slot being paid for or unmount the payment modal) and catch
+  // up once it closes. Tearing the subscription down here would drop events
+  // that arrive between unsubscribe and rejoin.
   const refreshAvailabilitySilently = useCallback(async () => {
+    if (checkoutOpen || confirmedResult) {
+      pendingSyncRef.current = true;
+      return;
+    }
     await Promise.all([fetchMonth(true), fetchSlots(true)]);
-  }, [fetchMonth, fetchSlots]);
+  }, [checkoutOpen, confirmedResult, fetchMonth, fetchSlots]);
 
   useSlotSync(refreshAvailabilitySilently, {
-    enabled: !checkoutOpen && !confirmedResult,
     pollMs: 20000,
     debounceMs: 350,
   });
+
+  // Catch-up refresh after checkout / confirmation closes if sync events were
+  // deferred while it was open.
+  useEffect(() => {
+    if (checkoutOpen || confirmedResult) return;
+    if (!pendingSyncRef.current) return;
+    pendingSyncRef.current = false;
+    void refreshAvailabilitySilently();
+  }, [checkoutOpen, confirmedResult, refreshAvailabilitySilently]);
+
+  // After payment succeeds, jump to the confirmation ticket. The booking page
+  // is often scrolled down on mobile (slot list + sticky CTA), and without this
+  // the ticket view would open with the portfolio strip in view instead.
+  useEffect(() => {
+    if (!confirmedResult) return;
+    const frame = window.requestAnimationFrame(() => {
+      // "instant" overrides the global `scroll-behavior: smooth` so the
+      // customer lands on the ticket right away.
+      document
+        .getElementById("booking-pass")
+        ?.scrollIntoView({ block: "start", behavior: "instant" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [confirmedResult]);
 
   function handlePrevMonth() {
     if (calMonth0 === 0) {
@@ -300,6 +332,7 @@ export function BookingStudio({
                     onClick={() => {
                       setSelectedService(service);
                       setSelectedSlot(null);
+                      setSlotNotice(null);
                     }}
                     className={`w-full rounded-xl border px-3 py-2.5 text-left transition-all sm:rounded-2xl sm:p-4 ${
                       isSelected
@@ -381,6 +414,7 @@ export function BookingStudio({
               onSelectDate={(d) => {
                 setSelectedDate(d);
                 setSelectedSlot(null);
+                setSlotNotice(null);
               }}
               onPrevMonth={handlePrevMonth}
               onNextMonth={handleNextMonth}
@@ -389,6 +423,14 @@ export function BookingStudio({
 
           {/* Column 3: Morning / Afternoon / Evening Slot Stack */}
           <div className="flex flex-col p-3.5 sm:p-6 lg:col-span-4">
+            {slotNotice && (
+              <p
+                role="status"
+                className="mb-3 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-xs font-medium text-[var(--danger)] sm:text-sm"
+              >
+                {slotNotice}
+              </p>
+            )}
             <TimeSlotPane
               selectedDate={selectedDate}
               selectedService={selectedService}
@@ -396,7 +438,10 @@ export function BookingStudio({
               selectedSlot={selectedSlot}
               loading={loadingSlots}
               fullDayBlocked={fullDayBlocked}
-              onSelectSlot={(slot) => setSelectedSlot(slot.time)}
+              onSelectSlot={(slot) => {
+                setSelectedSlot(slot.time);
+                setSlotNotice(null);
+              }}
             />
 
             {/* Desktop inline CTA */}
@@ -457,6 +502,13 @@ export function BookingStudio({
           selectedSlot={selectedSlot}
           onClose={() => setCheckoutOpen(false)}
           onSlotConflict={() => {
+            // The refresh clears the selected slot, unmounting the checkout
+            // modal, so close checkout explicitly (otherwise live sync stays
+            // paused and the next slot tap would reopen the modal) and show
+            // the explanation on the booking page instead.
+            setCheckoutOpen(false);
+            pendingSyncRef.current = false;
+            setSlotNotice("That time slot was just taken or blocked. Please pick another open time.");
             void fetchSlots(true);
             void fetchMonth(true);
           }}

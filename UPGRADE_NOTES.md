@@ -1,8 +1,10 @@
-# BMT Lifeprint — Post-Deployment Upgrade (Review Copy)
+# BMT Lifeprint — Post-Deployment Upgrade
 
-This folder (`bmt-lifeprint-proposal`) contains the proposed upgrade. The deployed
-folder (`bmt-lifeprint-vercel`) was **not touched**. Service prices, slot durations,
-and cut-off times were **not changed**.
+This document covers the completed upgrade: real-time slot sync, faster `/admin`
+login, optimistic admin controls, clean BookingPass copy, and the post-review polish
+(confirmation ticket scroll and a hidden admin entry). The review copy
+(`bmt-lifeprint-proposal`) and the deployable project (`bmt-lifeprint-vercel`) are in
+sync. Service prices, slot durations, and cut-off times were **not changed**.
 
 ## What changed
 
@@ -16,7 +18,10 @@ and cut-off times were **not changed**.
     return nothing. The signal table only contains table name + date/slot, so it is
     safe for browsers to subscribe to.
 - **New `src/lib/realtime-client.ts`** — browser Supabase client (anon key) that only
-  subscribes to INSERTs on `slot_updates`.
+  subscribes to INSERTs on `slot_updates`. Each subscription uses its own unique
+  channel topic (`bmt-slot-updates-<uuid>`), because `@supabase/supabase-js` reuses an
+  existing channel with the same topic — a fixed name can hand back a channel that is
+  still being torn down and silently stop delivering events.
 - **New `src/hooks/use-slot-sync.ts`** — shared hook used by both the public booking
   page and `/admin`:
   - instant Supabase Realtime events (debounced 300–350 ms so a hold + update does
@@ -25,12 +30,19 @@ and cut-off times were **not changed**.
     browsers returning from background),
   - light polling fallback while visible (20 s public page, 15 s admin).
 - **`BookingStudio.tsx`** — subscribes to sync; silent background refreshes no longer
-  flash loading states; stale responses are discarded; sync pauses while the checkout
-  modal is open so a customer's own hold does not clear their selected slot.
+  flash loading states; stale responses are discarded. The Realtime subscription is
+  kept alive while the checkout modal is open, but the UI refresh is deferred until it
+  closes (so a customer's own hold cannot clear the slot being paid for, and events
+  that arrive while checkout is open are not lost between unsubscribe and rejoin).
+  If a slot is taken just before payment (409), checkout now closes explicitly and the
+  booking page shows "That time slot was just taken or blocked. Please pick another
+  open time." while availability refreshes.
 - **`AdminDashboard.tsx`** — subscribes to sync; background refreshes never overwrite
   in-flight optimistic actions.
 - Without the SQL file the app still works (focus refresh + polling), but instant
-  cross-device updates need `supabase/realtime.sql` to be run once in Supabase.
+  cross-device updates need `supabase/realtime.sql` to be run once in Supabase. It is
+  already applied in the live Supabase project (`npm run db:check` passes 13/13); keep
+  the file for any new Supabase project.
 
 ### 2. Faster `/admin` login
 - **`POST /api/admin/login`** now verifies the PIN **and returns the full dashboard
@@ -79,11 +91,26 @@ and cut-off times were **not changed**.
 - Internal code identifiers, CSS variables (`--ticket-*`), and comments were left
   alone so styles and print rules stay identical.
 
-### 6. Docs & readiness check
-- `README.md` documents live sync, one-step admin login, optimistic controls, the new
-  files, and the `supabase/realtime.sql` step.
-- `scripts/check-supabase.mjs` (`npm run db:check`) now checks for `slot_updates` and
-  prints the exact next step if the realtime SQL has not been run yet.
+### 6. Follow-up fixes found during TRL 4 testing
+- Checkout conflict no longer leaves live sync paused; it closes checkout explicitly,
+  shows a clear notice on the booking page, and does not reopen checkout on the next
+  slot tap.
+- Realtime subscriptions use a unique channel topic and stay connected while checkout
+  is open (UI refresh deferred, catch-up refresh on close), so block/reopen events that
+  arrive during checkout are not lost.
+
+### 7. Post-review polish
+- **Confirmation ticket scrolls into view** — after payment succeeds, the page jumps
+  straight to the booking confirmation ticket (`#booking-pass`, instant scroll, 8 px
+  offset) instead of staying scrolled down at the Instagram portfolio strip. This is
+  important on mobile where the booking page is tall and the sticky CTA is used near
+  the bottom.
+- **Admin entry hidden from customers** — removed the "Barber" link from the public
+  header. `/admin` is not linked anywhere on the public site and now sends
+  `noindex, nofollow` with the title "BMT Lifeprint — Staff Access". Staff open
+  `/admin` directly and can bookmark it; the PIN gate and API auth are unchanged.
+- README test-card note corrected to the Mastercard test card that Razorpay's hosted
+  checkout accepts in this account.
 
 ## Files
 
@@ -98,90 +125,81 @@ and cut-off times were **not changed**.
 | `src/app/api/bookings/route.ts` | modified |
 | `src/lib/store.ts` | modified |
 | `src/components/BookingStudio.tsx` | modified |
+| `src/components/BookingPass.tsx` | modified (copy + ticket scroll target) |
+| `src/components/ShopHeader.tsx` | modified (admin link removed) |
+| `src/app/admin/page.tsx` | modified (`noindex`, staff title) |
 | `src/components/AdminDashboard.tsx` | modified |
-| `src/components/BookingPass.tsx` | modified (copy only) |
 | `scripts/check-supabase.mjs` | modified |
 | `README.md` | modified |
 | `UPGRADE_NOTES.md` | new (this file) |
+| `VALIDATION_REPORT.md` | new (TRL 4 validation results) |
+| `ADMIN_PLAN.md` | new (next-step admin access + dashboard plan) |
 
 ## How to review
 
 1. Open `bmt-lifeprint-proposal` in your editor and read this file plus the changed
-   files above. `src/components/BookingStudio.tsx`, `AdminDashboard.tsx`, and
-   `BookingPass.tsx` hold most of the UI changes.
-2. To see a line-by-line diff against your last commit, open a terminal in the
-   proposal folder and run (Git is not on PATH on this PC, so use the full path):
+   files above. `src/components/BookingStudio.tsx`, `AdminDashboard.tsx`,
+   `BookingPass.tsx`, and `ShopHeader.tsx` hold most of the UI changes.
+2. To see a line-by-line diff against the previous commit (Git is not on PATH on this
+   PC, so use the full path):
+   - In `bmt-lifeprint-vercel` (already committed locally):
 
-   ```powershell
-   & "C:\Program Files\Git\cmd\git.exe" diff --staged
-   ```
+     ```powershell
+     & "C:\Program Files\Git\cmd\git.exe" show --stat HEAD
+     & "C:\Program Files\Git\cmd\git.exe" show HEAD
+     ```
 
-   (All changes are already staged in the proposal folder's own git repo; nothing was
-   committed or pushed.)
-3. Optional local check:
+   - In `bmt-lifeprint-proposal` (staged review copy):
 
-   ```powershell
-   $env:PATH = "C:\Program Files\nodejs;" + $env:PATH
-   npm install
-   npm run lint
-   npx tsc --noEmit
-   npm run build
-   ```
+     ```powershell
+     & "C:\Program Files\Git\cmd\git.exe" diff --cached
+     ```
 
-## How to apply (beginner steps)
+## How to deploy this update
 
-The deployed folder and this proposal share the same git history. The easiest route
-is to copy the changed files into your deployed project, then commit and push so
-Vercel redeploys automatically.
+The changes are already applied to `bmt-lifeprint-vercel` and committed locally.
+All that remains is to push that commit to GitHub; Vercel will rebuild and redeploy
+automatically.
 
-1. In Supabase: **SQL Editor → New query**, paste the contents of
-   `bmt-lifeprint-proposal/supabase/realtime.sql`, and click **Run**. It is safe to
-   run more than once. (This enables instant realtime sync; without it the app still
-   falls back to focus refresh + polling.)
-2. Copy these files from `bmt-lifeprint-proposal` into `bmt-lifeprint-vercel`,
-   keeping the same folder structure:
-   - `supabase\realtime.sql`
-   - `src\lib\realtime-client.ts`
-   - `src\lib\admin-dashboard.ts`
-   - `src\hooks\use-slot-sync.ts`
-   - `src\app\api\admin\login\route.ts`
-   - `src\app\api\admin\bookings\route.ts`
-   - `src\app\api\bookings\route.ts`
-   - `src\lib\store.ts`
-   - `src\components\BookingStudio.tsx`
-   - `src\components\AdminDashboard.tsx`
-   - `src\components\BookingPass.tsx`
-   - `scripts\check-supabase.mjs`
-   - `README.md`
-   - `UPGRADE_NOTES.md` (optional)
-3. In `bmt-lifeprint-vercel`, verify then commit and push:
+```powershell
+$git = "C:\Program Files\Git\cmd\git.exe"
+cd "C:\Users\phanl\.gemini\antigravity\scratch\bmt-lifeprint-vercel"
+& $git status
+& $git log --oneline -3
+& $git push
+```
 
-   ```powershell
-   $git = "C:\Program Files\Git\cmd\git.exe"
-   & $git status
-   & $git add -A
-   & $git commit -m "Add realtime slot sync, faster admin login, optimistic controls, clean booking copy"
-   & $git push
-   ```
+If `git push` asks you to sign in, sign in with the GitHub account that owns
+`phantheone/bmt-test`.
 
-   (If `git push` asks you to sign in, sign in with the GitHub account that owns
-   `phantheone/bmt-test`.)
-4. Vercel will automatically build and deploy the new commit. When it finishes:
-   - Open the site on two devices (e.g. phone + laptop). Block a slot in `/admin`
-     on one; it should disappear on the other within a second or two, with no refresh.
-   - Run `npm run db:check` locally to confirm all checks pass (including the realtime
-     signal table).
-   - On `/admin`, the PIN unlock should land straight on the loaded dashboard, and
-     Walk-in Now / slot chips / Emergency Close Today should respond immediately.
+After Vercel finishes deploying:
 
-## Verification already done in the proposal folder
+1. Open the site and confirm the header has no "Barber" link; the admin page is only
+   reachable by opening `/admin` directly.
+2. Make a test payment with test card `5267 3181 8797 5449` (future expiry, any CVV,
+   OTP `1234` if prompted). After success the confirmation ticket should be in view
+   immediately, not the Instagram photos section.
+3. Open `/admin` on a phone or laptop, unlock with the real PIN, and check that
+   Walk-in Now / Emergency Close Today / block add-remove update instantly.
+4. Open the booking page on a second device: blocks and holds should appear there
+   within a second or two without refreshing.
+
+## Verification done (TRL 4)
+
+Full results are in **`VALIDATION_REPORT.md`**. Summary:
 - `npm run lint`, `npx tsc --noEmit`, `npm run build` all pass.
-- Against the live Supabase project (with temporary test rows, deleted afterward):
-  - admin login returns `authenticated: true` + full dashboard snapshot in one
-    response (cold start ~2.3 s, warm ~0.4 s);
-  - authenticated `GET /api/admin/login` returns session + snapshot;
-  - month availability returns the correct 31 days for `2027-01`;
-  - block add is idempotent, blocks the slot, full-day block sets
-    `fullDayBlocked: true`, and delete removes both.
-- `npm run db:check` correctly reports the missing `slot_updates` table with the
-  exact next step until `supabase/realtime.sql` is run.
+- 67/68 API/integration checks passed against the live Supabase + Razorpay **test**
+  backend (the one non-pass is a note: logout clears the browser cookie but a copied
+  token stays valid until its 12 h expiry — stateless cookie; hardening item).
+- Browser E2E on a local production build with live env: real Razorpay test checkout
+  (Mastercard test card + OTP `1234`) confirmed a booking, BookingPass copy verified,
+  admin PIN unlock, optimistic Walk-in Now / Emergency Close Today / add & remove
+  block (64–74 ms UI response), rollback on a simulated network failure, and realtime
+  sync in both directions (~0.6–2.6 s).
+- Post-review checks on a local dev build: public header contains no `/admin` link;
+  `/admin` returns `noindex, nofollow`; after scrolling to the bottom of the page
+  (scrollY 3836) and confirming payment, the confirmation ticket was immediately at
+  the top of the viewport (top 8 px, portfolio strip out of view).
+- All temporary test bookings/blocks were deleted; pre-existing rows in the live
+  database were not modified.
+- `npm run db:check` passes all 13 checks (including `slot_updates` and anon read).

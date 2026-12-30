@@ -43,8 +43,17 @@ export function subscribeToSlotUpdates(
   const supabase = getSupabaseBrowserClient();
   if (!supabase) return () => {};
 
+  // Unique topic per subscription: supabase-js reuses an existing channel when
+  // the topic matches, so a fixed name can hand back a channel that is still
+  // being torn down when sync pauses and resumes quickly (e.g. checkout opens
+  // and closes), which would silently stop delivering Realtime events.
+  const suffix =
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
   const channel = supabase
-    .channel("bmt-slot-updates")
+    .channel(`bmt-slot-updates-${suffix}`)
     .on(
       "postgres_changes",
       { event: "INSERT", schema: "public", table: "slot_updates" },

@@ -1,6 +1,6 @@
 # BMT Lifeprint — Booking & Payments Demo
 
-Streetwear barbershop appointment booking for **BMT Lifeprint, Shillong** — pick a service, choose an IST slot, hold it for 5 minutes, pay 100% upfront, and get a printable cinema-style booking pass.
+Streetwear barbershop appointment booking for **BMT Lifeprint, Shillong** — pick a service, choose an IST slot, hold it for 5 minutes, pay 100% upfront, and get a printable appointment confirmation pass.
 
 Built with **Next.js 16 (App Router)**, **React 19**, **Tailwind CSS v4**, **Supabase**, and **Razorpay**.
 
@@ -16,7 +16,7 @@ Built with **Next.js 16 (App Router)**, **React 19**, **Tailwind CSS v4**, **Sup
 - **Razorpay Checkout** — server-created orders, HMAC-SHA256 signature verification, idempotent confirmation.
 - **Demo mode out of the box** — no keys required. Uses an in-memory seeded database and a simulated Razorpay test checkout that exercises the exact same hold → order → verify flow.
 - **Supabase live mode** — `supabase/schema.sql` creates tables, RLS policies and the `create_booking_hold` RPC that serializes concurrent requests with an advisory lock.
-- **Barber Admin Dashboard (`/admin`)** — PIN login, today/upcoming bookings, revenue, active holds, reference photos lightbox, block full days or single slots.
+- **Barber Admin Dashboard (`/admin`)** — PIN login, today/upcoming bookings, revenue, active holds, reference photos lightbox, block full days or single slots. The admin page is not linked from the public site and is marked `noindex`; staff open `/admin` directly and can bookmark it.
 - **WhatsApp sharing** — send a booking summary from the ticket, or tap the customer's number from the admin dashboard.
 - **Haircut reference photos** — up to 3 images, compressed in the browser before upload.
 - **Portfolio strip** — drop `work-1.jpg` … `work-8.jpg` and `logo.png` into `public/images/`.
@@ -65,7 +65,7 @@ Razorpay keys work independently of Supabase — you can use real Razorpay **tes
 
 During local development without keys, step 2 returns a simulated `order_sim_*` order and step 4 confirms it in demo mode. Once keys are configured, simulated confirmation is rejected with `403`. In production (including Vercel), simulated checkout is always disabled — missing Razorpay keys return `503 PAYMENTS_NOT_CONFIGURED`.
 
-Test credentials: use Razorpay's standard test card `4111 1111 1111 1111` (any future expiry, any CVV) or test UPI `success@razorpay`.
+Test credentials: Razorpay's test checkout in this account rejects the Visa test card `4111 1111 1111 1111` as an international card. Use the Mastercard test card `5267 3181 8797 5449` (any future expiry, any CVV; enter test OTP `1234` if prompted). UPI shows a scannable test QR in the hosted checkout.
 
 ---
 
@@ -140,7 +140,7 @@ On a production build (`NODE_ENV=production`, including Vercel):
 
 ## Admin Dashboard
 
-Go to [`/admin`](http://localhost:3000/admin) and enter the PIN (default `2026`).
+Open `/admin` directly (for example [http://localhost:3000/admin](http://localhost:3000/admin)) and enter the PIN (default `2026`). The admin page is intentionally not linked from the public booking page — bookmark it on the barber's phone.
 
 - **One-step PIN unlock** — the login request returns the full dashboard snapshot, so unlocking takes one round trip. Already-signed-in visits load the session and data in one request too.
 - **Instant controls** — all block controls update the UI immediately (optimistic) and roll back only if the server rejects the change.
@@ -254,9 +254,9 @@ If it is not already a GitHub repository:
 1. Open the Vercel URL on desktop and mobile.
 2. Confirm the booking page says **SUPABASE LIVE** and **RAZORPAY TEST MODE**.
 3. Verify the light/dark switch, service selection, calendar, and available times.
-4. Make a test booking using Razorpay test card `4111 1111 1111 1111` (any future
-   expiry and CVV) or test UPI `success@razorpay`.
-5. Confirm the booking pass appears and the booking is visible in `/admin`.
+4. Make a test booking using Razorpay test card `5267 3181 8797 5449` (any future
+   expiry and CVV; test OTP `1234` if prompted).
+5. Confirm the booking confirmation pass scrolls into view and the booking is visible in `/admin`.
 6. Use the admin PIN to verify the dashboard; test a walk-in block and reopen it.
 
 Do not switch to Razorpay live keys until the complete test flow succeeds. To use a
